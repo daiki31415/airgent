@@ -20,6 +20,8 @@ import type { Question } from "../types";
 import type { CopyResult } from "../utils/clipboard";
 import { copyToClipboard } from "../utils/clipboard";
 import { rootLogger } from "../utils/logger";
+import type { OpenResult } from "../utils/open-url";
+import { openUrl } from "../utils/open-url";
 
 const logger = rootLogger.child("ui");
 
@@ -69,6 +71,7 @@ export interface UIDeps {
 		createCliRenderer: typeof createCliRenderer;
 	};
 	copyToClipboard: typeof copyToClipboard;
+	openUrl: typeof openUrl;
 	logger: typeof logger;
 }
 
@@ -77,8 +80,15 @@ function defaultUIDeps(): UIDeps {
 		readline,
 		renderable: { Box, Text, ScrollBox, Input, Select, createCliRenderer },
 		copyToClipboard,
+		openUrl,
 		logger,
 	};
+}
+
+function linkNote(result: OpenResult): string {
+	return result.success
+		? "Opened in your browser."
+		: "Could not open a browser here. Open the URL above yourself.";
 }
 
 const GOLDEN = 1.618;
@@ -525,6 +535,90 @@ export class UIManager {
 				}
 			}, 0);
 		});
+	}
+
+	/**
+	 * Open `url` in the user's browser and show it on a full-screen overlay that Esc closes.
+	 * The overlay is shown whether or not a browser could be started, so the URL is always
+	 * on screen. Without a TUI the URL is printed instead.
+	 */
+	async showLink(title: string, url: string): Promise<OpenResult> {
+		const opening = this.deps.openUrl(url);
+		const renderer = this.renderer;
+		if (!renderer || !this.scrollbox) {
+			const result = await opening;
+			console.log(`\n  ${title}\n  ${url}\n  ${linkNote(result)}`);
+			return result;
+		}
+
+		const id = `overlay-link-${Date.now()}`;
+		const noteId = `${id}-note`;
+		const root = renderer.root;
+
+		await new Promise<void>((resolve) => {
+			root.add(
+				this.deps.renderable.Box({
+					id,
+					position: "absolute",
+					top: 0,
+					left: 0,
+					right: 0,
+					bottom: 0,
+					zIndex: 999,
+					backgroundColor: "#1a1b26",
+					flexDirection: "column",
+					// Center the block on both axes; each line below is only as wide as its text.
+					justifyContent: "center",
+					alignItems: "center",
+					paddingX: 2,
+				}),
+			);
+			const overlay = root.findDescendantById(id);
+			if (!overlay) return resolve();
+
+			overlay.add(this.deps.renderable.Text({ content: title, fg: "#7aa2f7" }));
+			overlay.add(this.deps.renderable.Text({ content: " " }));
+			overlay.add(this.deps.renderable.Text({ content: url, fg: "#7dcfff" }));
+			overlay.add(this.deps.renderable.Text({ content: " " }));
+			overlay.add(
+				this.deps.renderable.Text({
+					id: noteId,
+					content: "Opening your browser...",
+					fg: "#565f89",
+				}),
+			);
+			overlay.add(this.deps.renderable.Text({ content: " " }));
+			overlay.add(this.deps.renderable.Text({ content: "Press Esc to close", fg: "#565f89" }));
+
+			opening.then(
+				(result) => {
+					const note = root.findDescendantById(noteId) as unknown as
+						| { content: string }
+						| undefined;
+					if (note) {
+						note.content = linkNote(result);
+						renderer.requestRender();
+					}
+				},
+				() => {},
+			);
+
+			const onKey = (event: { name: string; sequence: string; preventDefault(): void }) => {
+				if (event.name !== "escape" && event.sequence !== "\u001b") return;
+				event.preventDefault();
+				renderer.keyInput.off("keypress", onKey);
+				root.remove(id);
+				renderer.requestRender();
+				if (this.input) renderer.focusRenderable(this.input);
+				resolve();
+			};
+			renderer.keyInput.on("keypress", onKey);
+			// Keep typed characters out of the input line while the overlay is up.
+			this.input?.blur();
+			renderer.requestRender();
+		});
+
+		return opening;
 	}
 
 	private async selectModelFallback(

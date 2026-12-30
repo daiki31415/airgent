@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { calledWith, spy, strContaining, wasCalled } from "../../__tests__/spy-utils";
 import type { AgentHandle } from "../index";
 import { handleInput } from "../index";
+import { ISSUE_URL } from "../links";
 import { COMMAND_SPECS } from "../registry";
 
 type CallLog = { calls: unknown[][] };
@@ -11,6 +12,7 @@ function createAgent() {
 		log: spy<unknown[], unknown>(),
 		notice: spy<unknown[], unknown>(),
 		copy: spy<unknown[], unknown>(() => ({ success: true, method: "clipboard" })),
+		showLink: spy<unknown[], unknown>(async () => ({ success: true, method: "xdg-open" })),
 	};
 	const deviceSync = {
 		initGit: spy<unknown[], unknown>(),
@@ -112,5 +114,16 @@ describe("handleInput: arguments keep the case the user typed", () => {
 
 		expect(calledWith(fake.configureModelForRole, "planner")).toBe(true);
 		expect(wasCalled(fake.configureModelForAll)).toBe(true);
+	});
+});
+
+describe("handleInput: /issue", () => {
+	test("shows the issue page link instead of running the pipeline", async () => {
+		const { agent, fake } = createAgent();
+
+		await handleInput(agent, "/issue");
+
+		expect(calledWith(fake.ui.showLink, "Report an issue", ISSUE_URL)).toBe(true);
+		expect(wasCalled(fake.processTask)).toBe(false);
 	});
 });

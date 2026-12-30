@@ -16,6 +16,7 @@ import { MODEL_ROLES } from "../types";
 import type { StatusInfo, UIManager } from "../ui/index";
 import { sanitizeError } from "../utils/logger";
 import { smartCat } from "../utils/smart-cat";
+import { ISSUE_URL } from "./links";
 import {
 	commandNames,
 	formatHelp,
@@ -550,6 +551,9 @@ export async function handleInput(agent: AgentHandle, line: string): Promise<voi
 			}
 			case "/mcp":
 				await handleMCPCommand(agent, args, line);
+				return;
+			case "/issue":
+				await agent.ui.showLink("Report an issue", ISSUE_URL);
 				return;
 			default:
 				return assertNever(cmd);

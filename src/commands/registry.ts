@@ -44,6 +44,7 @@ export const COMMANDS = [
 		description: "Copy text, or the last output, to the clipboard",
 		usage: "/copy [text]",
 	},
+	{ name: "/issue", description: "Report a bug or request a feature on GitHub" },
 	{ name: "/quit", description: "Quit Airgent", aliases: ["/exit"] },
 ] as const satisfies readonly CommandSpec[];
 
