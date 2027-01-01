@@ -138,6 +138,20 @@ export function suggestCommands(input: string, limit = MAX_GUESSES): CommandSpec
 		.map((x) => x.spec);
 }
 
+/**
+ * Commands offered while a name is being typed: every name or alias that starts
+ * with the input. An exact match comes first. Empty once a space is typed.
+ */
+export function completeCommands(input: string): CommandSpec[] {
+	const typed = input.toLowerCase();
+	if (!typed.startsWith("/") || /\s/.test(typed)) return [];
+	const namesOf = (s: CommandSpec): string[] => [s.name, ...(s.aliases ?? [])];
+	const rank = (s: CommandSpec): number => (namesOf(s).includes(typed) ? 0 : 1);
+	return COMMAND_SPECS.filter((s) => namesOf(s).some((n) => n.startsWith(typed))).sort(
+		(a, b) => rank(a) - rank(b),
+	);
+}
+
 /** Warning for an unknown /command, with the single closest known command as a guess. */
 export function unknownCommandMessage(typed: string): string {
 	const guess = suggestCommands(typed, 1)[0];

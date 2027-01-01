@@ -22,6 +22,7 @@ import { copyToClipboard } from "../utils/clipboard";
 import { rootLogger } from "../utils/logger";
 import type { OpenResult } from "../utils/open-url";
 import { openUrl } from "../utils/open-url";
+import { CompletionMenu, MAX_ROWS } from "./completion";
 
 const logger = rootLogger.child("ui");
 
@@ -119,6 +120,7 @@ export class UIManager {
 	private _sigintCount = 0;
 	private _sigintTimer: ReturnType<typeof setTimeout> | null = null;
 	private deps: UIDeps;
+	private completion = new CompletionMenu();
 
 	constructor(options: UIOptions, deps?: Partial<UIDeps>) {
 		this.options = options;
@@ -217,6 +219,11 @@ export class UIManager {
 						renderer.focusRenderable(this.input);
 					}
 				});
+				this.addCompletionBox(renderer);
+				inputVNode.on(InputRenderableEvents.INPUT, (value: string) => {
+					this.completion.update(value);
+					this.renderCompletion();
+				});
 				inputVNode.focus();
 				renderer.root.add(inputVNode);
 				this.input = renderer.root.findDescendantById("input-line") as InputRenderable | null;
@@ -247,7 +254,9 @@ export class UIManager {
 					if (event.ctrl && event.name === "c") {
 						event.preventDefault();
 						this.handleCtrlC();
+						return;
 					}
+					this.handleCompletionKey(event);
 				});
 
 				renderer.start();
@@ -259,6 +268,74 @@ export class UIManager {
 		}
 
 		this.deps.logger.info("UI started");
+	}
+
+	/** The command list sits between the log and the input line, hidden until "/" is typed. */
+	private addCompletionBox(renderer: CliRenderer): void {
+		renderer.root.add(
+			this.deps.renderable.Box({
+				id: "completion",
+				width: "100%",
+				flexDirection: "column",
+				flexShrink: 0,
+				backgroundColor: "#1f2335",
+				visible: false,
+			}),
+		);
+		const box = renderer.root.findDescendantById("completion");
+		for (let i = 0; i < MAX_ROWS; i++) {
+			box?.add(
+				this.deps.renderable.Text({
+					id: `completion-${i}`,
+					content: "",
+					width: "100%",
+					height: 1,
+					visible: false,
+				}),
+			);
+		}
+	}
+
+	private renderCompletion(): void {
+		const box = this.renderer?.root.findDescendantById("completion") as any;
+		if (!box) return;
+		const rows = this.completion.rows();
+		box.visible = rows.length > 0;
+		for (let i = 0; i < MAX_ROWS; i++) {
+			const line = box.findDescendantById(`completion-${i}`);
+			if (!line) continue;
+			const row = rows[i];
+			line.visible = row !== undefined;
+			if (!row) continue;
+			line.content = `${row.selected ? "›" : " "} ${row.name.padEnd(12)} ${row.description}`;
+			line.fg = row.selected ? "#7dcfff" : "#565f89";
+		}
+		this.renderer?.requestRender();
+	}
+
+	/** Tab / Shift+Tab (or the arrows) move, Enter fills in the choice, Esc closes. */
+	private handleCompletionKey(event: {
+		name: string;
+		shift?: boolean;
+		preventDefault(): void;
+	}): void {
+		const input = this.input;
+		if (!input || input.focused === false || !this.completion.isOpen) return;
+		if (event.name === "tab") {
+			this.completion.move(event.shift ? -1 : 1);
+		} else if (event.name === "up" || event.name === "down") {
+			this.completion.move(event.name === "up" ? -1 : 1);
+		} else if (event.name === "escape") {
+			this.completion.close();
+		} else if (event.name === "return" || event.name === "linefeed") {
+			const text = this.completion.accept(input.value);
+			if (text === null) return;
+			input.value = text;
+		} else {
+			return;
+		}
+		event.preventDefault();
+		this.renderCompletion();
 	}
 
 	private handleSelection(sel: Selection, renderer: CliRenderer): void {
