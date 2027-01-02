@@ -20,6 +20,9 @@ import type { Question } from "../types";
 import type { CopyResult } from "../utils/clipboard";
 import { copyToClipboard } from "../utils/clipboard";
 import { rootLogger } from "../utils/logger";
+import type { OpenResult } from "../utils/open-url";
+import { openUrl } from "../utils/open-url";
+import { CompletionMenu, MAX_ROWS } from "./completion";
 
 const logger = rootLogger.child("ui");
 
@@ -69,6 +72,7 @@ export interface UIDeps {
 		createCliRenderer: typeof createCliRenderer;
 	};
 	copyToClipboard: typeof copyToClipboard;
+	openUrl: typeof openUrl;
 	logger: typeof logger;
 }
 
@@ -77,8 +81,15 @@ function defaultUIDeps(): UIDeps {
 		readline,
 		renderable: { Box, Text, ScrollBox, Input, Select, createCliRenderer },
 		copyToClipboard,
+		openUrl,
 		logger,
 	};
+}
+
+function linkNote(result: OpenResult): string {
+	return result.success
+		? "Opened in your browser."
+		: "Could not open a browser here. Open the URL above yourself.";
 }
 
 const GOLDEN = 1.618;
@@ -109,6 +120,7 @@ export class UIManager {
 	private _sigintCount = 0;
 	private _sigintTimer: ReturnType<typeof setTimeout> | null = null;
 	private deps: UIDeps;
+	private completion = new CompletionMenu();
 
 	constructor(options: UIOptions, deps?: Partial<UIDeps>) {
 		this.options = options;
@@ -207,6 +219,11 @@ export class UIManager {
 						renderer.focusRenderable(this.input);
 					}
 				});
+				this.addCompletionBox(renderer);
+				inputVNode.on(InputRenderableEvents.INPUT, (value: string) => {
+					this.completion.update(value);
+					this.renderCompletion();
+				});
 				inputVNode.focus();
 				renderer.root.add(inputVNode);
 				this.input = renderer.root.findDescendantById("input-line") as InputRenderable | null;
@@ -237,7 +254,9 @@ export class UIManager {
 					if (event.ctrl && event.name === "c") {
 						event.preventDefault();
 						this.handleCtrlC();
+						return;
 					}
+					this.handleCompletionKey(event);
 				});
 
 				renderer.start();
@@ -249,6 +268,74 @@ export class UIManager {
 		}
 
 		this.deps.logger.info("UI started");
+	}
+
+	/** The command list sits between the log and the input line, hidden until "/" is typed. */
+	private addCompletionBox(renderer: CliRenderer): void {
+		renderer.root.add(
+			this.deps.renderable.Box({
+				id: "completion",
+				width: "100%",
+				flexDirection: "column",
+				flexShrink: 0,
+				backgroundColor: "#1f2335",
+				visible: false,
+			}),
+		);
+		const box = renderer.root.findDescendantById("completion");
+		for (let i = 0; i < MAX_ROWS; i++) {
+			box?.add(
+				this.deps.renderable.Text({
+					id: `completion-${i}`,
+					content: "",
+					width: "100%",
+					height: 1,
+					visible: false,
+				}),
+			);
+		}
+	}
+
+	private renderCompletion(): void {
+		const box = this.renderer?.root.findDescendantById("completion") as any;
+		if (!box) return;
+		const rows = this.completion.rows();
+		box.visible = rows.length > 0;
+		for (let i = 0; i < MAX_ROWS; i++) {
+			const line = box.findDescendantById(`completion-${i}`);
+			if (!line) continue;
+			const row = rows[i];
+			line.visible = row !== undefined;
+			if (!row) continue;
+			line.content = `${row.selected ? "›" : " "} ${row.name.padEnd(12)} ${row.description}`;
+			line.fg = row.selected ? "#7dcfff" : "#565f89";
+		}
+		this.renderer?.requestRender();
+	}
+
+	/** Tab / Shift+Tab (or the arrows) move, Enter fills in the choice, Esc closes. */
+	private handleCompletionKey(event: {
+		name: string;
+		shift?: boolean;
+		preventDefault(): void;
+	}): void {
+		const input = this.input;
+		if (!input || input.focused === false || !this.completion.isOpen) return;
+		if (event.name === "tab") {
+			this.completion.move(event.shift ? -1 : 1);
+		} else if (event.name === "up" || event.name === "down") {
+			this.completion.move(event.name === "up" ? -1 : 1);
+		} else if (event.name === "escape") {
+			this.completion.close();
+		} else if (event.name === "return" || event.name === "linefeed") {
+			const text = this.completion.accept(input.value);
+			if (text === null) return;
+			input.value = text;
+		} else {
+			return;
+		}
+		event.preventDefault();
+		this.renderCompletion();
 	}
 
 	private handleSelection(sel: Selection, renderer: CliRenderer): void {
@@ -525,6 +612,90 @@ export class UIManager {
 				}
 			}, 0);
 		});
+	}
+
+	/**
+	 * Open `url` in the user's browser and show it on a full-screen overlay that Esc closes.
+	 * The overlay is shown whether or not a browser could be started, so the URL is always
+	 * on screen. Without a TUI the URL is printed instead.
+	 */
+	async showLink(title: string, url: string): Promise<OpenResult> {
+		const opening = this.deps.openUrl(url);
+		const renderer = this.renderer;
+		if (!renderer || !this.scrollbox) {
+			const result = await opening;
+			console.log(`\n  ${title}\n  ${url}\n  ${linkNote(result)}`);
+			return result;
+		}
+
+		const id = `overlay-link-${Date.now()}`;
+		const noteId = `${id}-note`;
+		const root = renderer.root;
+
+		await new Promise<void>((resolve) => {
+			root.add(
+				this.deps.renderable.Box({
+					id,
+					position: "absolute",
+					top: 0,
+					left: 0,
+					right: 0,
+					bottom: 0,
+					zIndex: 999,
+					backgroundColor: "#1a1b26",
+					flexDirection: "column",
+					// Center the block on both axes; each line below is only as wide as its text.
+					justifyContent: "center",
+					alignItems: "center",
+					paddingX: 2,
+				}),
+			);
+			const overlay = root.findDescendantById(id);
+			if (!overlay) return resolve();
+
+			overlay.add(this.deps.renderable.Text({ content: title, fg: "#7aa2f7" }));
+			overlay.add(this.deps.renderable.Text({ content: " " }));
+			overlay.add(this.deps.renderable.Text({ content: url, fg: "#7dcfff" }));
+			overlay.add(this.deps.renderable.Text({ content: " " }));
+			overlay.add(
+				this.deps.renderable.Text({
+					id: noteId,
+					content: "Opening your browser...",
+					fg: "#565f89",
+				}),
+			);
+			overlay.add(this.deps.renderable.Text({ content: " " }));
+			overlay.add(this.deps.renderable.Text({ content: "Press Esc to close", fg: "#565f89" }));
+
+			opening.then(
+				(result) => {
+					const note = root.findDescendantById(noteId) as unknown as
+						| { content: string }
+						| undefined;
+					if (note) {
+						note.content = linkNote(result);
+						renderer.requestRender();
+					}
+				},
+				() => {},
+			);
+
+			const onKey = (event: { name: string; sequence: string; preventDefault(): void }) => {
+				if (event.name !== "escape" && event.sequence !== "\u001b") return;
+				event.preventDefault();
+				renderer.keyInput.off("keypress", onKey);
+				root.remove(id);
+				renderer.requestRender();
+				if (this.input) renderer.focusRenderable(this.input);
+				resolve();
+			};
+			renderer.keyInput.on("keypress", onKey);
+			// Keep typed characters out of the input line while the overlay is up.
+			this.input?.blur();
+			renderer.requestRender();
+		});
+
+		return opening;
 	}
 
 	private async selectModelFallback(

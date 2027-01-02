@@ -36,7 +36,7 @@ function makeMockRenderer() {
 		requestRender: spy(),
 		copyToClipboardOSC52: spy(() => true),
 		on: spy(),
-		keyInput: { on: spy() },
+		keyInput: { on: spy(), off: spy() },
 	};
 }
 
@@ -50,6 +50,7 @@ function makeInputNode(opts?: any) {
 			listeners[event].push(cb);
 		}),
 		focus: spy(),
+		blur: spy(),
 		focusable: false,
 		simulateEnter(value: string) {
 			for (const cb of listeners.ENTER || []) cb(value);
@@ -99,6 +100,7 @@ function makeMockDeps(): UIDeps {
 			createCliRenderer: spy(async () => makeMockRenderer()),
 		},
 		copyToClipboard: spy(() => ({ success: true, method: "osc52" }) as any),
+		openUrl: spy(async () => ({ success: true, method: "xdg-open" })),
 		logger: {
 			info: spy(),
 			warn: spy(),
@@ -911,5 +913,147 @@ describe("UIManager — Integration", () => {
 		await new Promise((resolve) => process.nextTick(resolve));
 
 		expect(wasCalled(onShutdown)).toBe(true);
+	});
+});
+
+describe("UIManager — showLink", () => {
+	const URL_TO_SHOW = "https://example.com/new";
+	const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+	beforeEach(() => {
+		_vnodeMap = {};
+		setTTY(true);
+	});
+
+	afterEach(() => {
+		setTTY(true);
+	});
+
+	async function startUI(openResult: { success: boolean; method: string }) {
+		const deps = makeMockDeps();
+		(deps as any).openUrl = spy(async () => openResult);
+		const ui = new UIManager({ refreshIntervalMs: 100 }, deps);
+		await ui.start();
+		return { ui, deps, renderer: (ui as any).renderer };
+	}
+
+	/** Press a key: every keypress handler registered on the renderer sees it. */
+	function press(ui: UIManager, event: { name: string; sequence: string }) {
+		const renderer = (ui as any).renderer;
+		const calls = (renderer.keyInput.on as unknown as { calls: any[][] }).calls;
+		for (const c of calls.filter((x) => x[0] === "keypress")) {
+			(c[1] as (e: unknown) => void)({ ...event, preventDefault: spy() });
+		}
+	}
+
+	test("opens the URL and shows it on an overlay", async () => {
+		const { ui, deps } = await startUI({ success: true, method: "xdg-open" });
+
+		const closed = ui.showLink("Report an issue", URL_TO_SHOW);
+		await tick();
+
+		expect(calledWith(deps.openUrl, URL_TO_SHOW)).toBe(true);
+		const texts = (deps.renderable.Text as unknown as { calls: any[][] }).calls.map((c) =>
+			String(c[0]?.content),
+		);
+		expect(texts.some((t) => t.includes(URL_TO_SHOW))).toBe(true);
+		expect(texts.some((t) => t.includes("Esc to close"))).toBe(true);
+
+		press(ui, { name: "escape", sequence: "\u001b" });
+		await closed;
+		ui.stop();
+	});
+
+	test("centers its content on the screen", async () => {
+		const { ui, deps } = await startUI({ success: true, method: "xdg-open" });
+
+		const closed = ui.showLink("Report an issue", URL_TO_SHOW);
+		await tick();
+
+		const boxCalls = (deps.renderable.Box as unknown as { calls: any[][] }).calls;
+		const overlayOptions = boxCalls
+			.map((c) => c[0])
+			.find((o) => String(o?.id).startsWith("overlay-link-"));
+		expect(overlayOptions?.justifyContent).toBe("center");
+		expect(overlayOptions?.alignItems).toBe("center");
+
+		press(ui, { name: "escape", sequence: "\u001b" });
+		await closed;
+		ui.stop();
+	});
+
+	test("only Esc closes the overlay; closing removes it and gives the input line back", async () => {
+		const { ui, renderer } = await startUI({ success: true, method: "xdg-open" });
+		const closed = ui.showLink("Report an issue", URL_TO_SHOW);
+		let isClosed = false;
+		closed.then(() => {
+			isClosed = true;
+		});
+		await tick();
+		expect(wasCalled(_vnodeMap["input-line"].blur)).toBe(true);
+		const focusBefore = callCount(renderer.focusRenderable);
+
+		press(ui, { name: "a", sequence: "a" });
+		await tick();
+		expect(isClosed).toBe(false);
+
+		press(ui, { name: "escape", sequence: "\u001b" });
+		await closed;
+
+		expect(calledWith(renderer.root.remove, strContaining("overlay-link-"))).toBe(true);
+		expect(wasCalled(renderer.keyInput.off)).toBe(true);
+		expect(callCount(renderer.focusRenderable)).toBeGreaterThan(focusBefore);
+		ui.stop();
+	});
+
+	test("a raw escape sequence closes the overlay even when the key has no name", async () => {
+		const { ui } = await startUI({ success: true, method: "xdg-open" });
+		const closed = ui.showLink("Report an issue", URL_TO_SHOW);
+		await tick();
+
+		press(ui, { name: "", sequence: "\u001b" });
+
+		await closed;
+		ui.stop();
+	});
+
+	test("says so on the overlay when the browser could not be opened", async () => {
+		const { ui } = await startUI({ success: false, method: "none" });
+		const closed = ui.showLink("Report an issue", URL_TO_SHOW);
+		await tick();
+
+		const note = Object.entries(_vnodeMap).find(([id]) => id.endsWith("-note"))?.[1];
+		expect(note?.content).toContain("Could not open a browser");
+
+		press(ui, { name: "escape", sequence: "\u001b" });
+		await closed;
+		ui.stop();
+	});
+
+	test("confirms on the overlay when the browser was opened, and returns the result", async () => {
+		const { ui } = await startUI({ success: true, method: "xdg-open" });
+		const closed = ui.showLink("Report an issue", URL_TO_SHOW);
+		await tick();
+
+		const note = Object.entries(_vnodeMap).find(([id]) => id.endsWith("-note"))?.[1];
+		expect(note?.content).toContain("Opened in your browser");
+
+		press(ui, { name: "escape", sequence: "\u001b" });
+		expect(await closed).toEqual({ success: true, method: "xdg-open" });
+		ui.stop();
+	});
+
+	test("prints the URL when there is no TUI", async () => {
+		setTTY(false);
+		const deps = makeMockDeps();
+		(deps as any).openUrl = spy(async () => ({ success: false, method: "none" }));
+		const ui = new UIManager({ refreshIntervalMs: 100 }, deps);
+		const logSpy = spyOn(console, "log").mockImplementation(() => {});
+
+		const result = await ui.showLink("Report an issue", URL_TO_SHOW);
+
+		expect(result.success).toBe(false);
+		expect(logSpy.mock.calls.some((c) => String(c[0]).includes(URL_TO_SHOW))).toBe(true);
+		logSpy.mockRestore();
 	});
 });
