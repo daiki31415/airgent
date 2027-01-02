@@ -75,7 +75,12 @@ Run `/model` in the TUI to configure models interactively.
 | `/cat <file>` | Read file with syntax highlighting |
 | `/copy [text]` | Copy to clipboard |
 | `/debug` | Toggle debug mode |
+| `/issue` | Open the GitHub new-issue page and show its URL (Esc closes) |
 | `/quit` | Exit |
+
+Typing `/` lists matching commands. Move with Tab / Shift+Tab or the arrow keys,
+press Enter to fill in the selected command, then Enter again to run it.
+Esc closes the list.
 
 ## Development
 
